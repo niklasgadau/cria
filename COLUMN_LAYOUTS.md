@@ -222,7 +222,7 @@ Layouts are cycled in the order they appear in your configuration file. For exam
 CRIA uses intelligent width calculation to make the best use of available space:
 
 1. **Minimum Widths First** - All columns get their minimum width
-2. **Respect Maximum Widths** - Columns with max_width won't exceed it
+2. **Fit Capped Columns to Content** - Columns with max_width grow only as wide as their content, never beyond max_width
 3. **Distribute Extra Space** - Remaining space goes to flexible columns (those without max_width)
 4. **Priority to Title** - Title columns typically get the most extra space
 

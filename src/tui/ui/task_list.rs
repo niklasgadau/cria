@@ -57,54 +57,86 @@ fn format_date_relative(date: &Option<DateTime<Utc>>) -> (String, Color) {
     }
 }
 
-// Helper function to calculate optimal column widths
+// Width the content of a column needs, header included
+fn content_width(column: &TableColumn, tasks: &[crate::vikunja::models::Task], app: &App) -> u16 {
+    let text_width = |s: &str| Span::raw(s).width();
+    let cell_width = |task: &crate::vikunja::models::Task| -> usize {
+        match column.column_type {
+            TaskColumn::Id => text_width(&task.id.to_string()),
+            TaskColumn::Title => text_width(&task.title),
+            TaskColumn::Project => app.project_map.get(&task.project_id)
+                .map_or("Unknown".len(), |name| text_width(name)),
+            TaskColumn::Labels => task.labels.as_ref().map_or(0, |labels| {
+                labels.iter().map(|l| text_width(&l.title)).sum::<usize>()
+                    + 2 * labels.len().saturating_sub(1) // ", " separators
+            }),
+            // The selected row shows the calendar date, the others the relative one
+            TaskColumn::DueDate => text_width(&format_date(&task.due_date))
+                .max(text_width(&format_date_relative(&task.due_date).0)),
+            TaskColumn::StartDate => text_width(&format_date(&task.start_date))
+                .max(text_width(&format_date_relative(&task.start_date).0)),
+            TaskColumn::Priority => 3,
+            TaskColumn::Status => 4,
+            TaskColumn::Assignees => task.assignees.as_ref().map_or(1, |users| {
+                users.iter().map(|u| text_width(&u.username)).sum::<usize>()
+                    + 2 * users.len().saturating_sub(1)
+            }),
+            TaskColumn::Comments => task.comment_count.map_or(0, |n| text_width(&n.to_string())),
+            TaskColumn::Stage => text_width(task.stage().as_str()),
+            TaskColumn::Created | TaskColumn::Updated => 3,
+        }
+    };
+    let widest = tasks.iter().map(cell_width).max().unwrap_or(0);
+    widest.max(text_width(&column.name)).min(u16::MAX as usize) as u16
+}
+
+// Columns with a max_width grow only as far as their content needs;
+// all remaining space goes to the flexible columns (those without max_width).
 fn calculate_column_widths(
-    columns: &[&TableColumn], 
-    _tasks: &[crate::vikunja::models::Task], 
-    _app: &App,
-    available_width: u16
+    columns: &[&TableColumn],
+    content_widths: &[u16],
+    available_width: u16,
 ) -> Vec<u16> {
-    let mut widths = Vec::new();
-    let mut total_min_width = 0u16;
-    let mut flexible_columns = 0;
+    let mut widths: Vec<u16> = columns.iter()
+        .map(|c| {
+            let min_width = c.min_width.unwrap_or(8);
+            c.max_width.map_or(min_width, |max| min_width.min(max))
+        })
+        .collect();
+    let mut extra_space = available_width.saturating_sub(widths.iter().sum());
 
-    // First pass: calculate minimum widths and count flexible columns
-    for column in columns {
-        let min_width = column.min_width.unwrap_or(8);
-        total_min_width += min_width;
-        widths.push(min_width);
-        
-        if column.max_width.is_none() {
-            flexible_columns += 1;
-        }
-    }
-
-    // If we have more space than minimum, distribute it
-    if available_width > total_min_width && flexible_columns > 0 {
-        let extra_space = available_width - total_min_width;
-        let space_per_flexible = extra_space / flexible_columns;
-        
-        for (i, column) in columns.iter().enumerate() {
-            if column.max_width.is_none() {
-                widths[i] += space_per_flexible;
-            } else if let Some(max_width) = column.max_width {
-                // For fixed-max columns, give them up to their max
-                let current_width = widths[i];
-                let can_grow = max_width.saturating_sub(current_width);
-                let grow_amount = std::cmp::min(can_grow, space_per_flexible);
-                widths[i] += grow_amount;
-            }
-        }
-    }
-
-    // Ensure no column exceeds its max width
     for (i, column) in columns.iter().enumerate() {
         if let Some(max_width) = column.max_width {
-            widths[i] = std::cmp::min(widths[i], max_width);
+            let grow = content_widths[i].min(max_width).saturating_sub(widths[i]).min(extra_space);
+            widths[i] += grow;
+            extra_space -= grow;
+        }
+    }
+
+    let flexible: Vec<usize> = (0..columns.len()).filter(|&i| columns[i].max_width.is_none()).collect();
+    if !flexible.is_empty() {
+        let count = flexible.len() as u16;
+        for (n, &i) in flexible.iter().enumerate() {
+            // The first columns take the remainder of the division
+            widths[i] += extra_space / count + u16::from((n as u16) < extra_space % count);
         }
     }
 
     widths
+}
+
+// Shorten text to the given display width, ending in "…" if something was cut
+fn truncate_to_width(text: &str, width: u16) -> String {
+    let width = width as usize;
+    if Span::raw(text).width() <= width {
+        return text.to_string();
+    }
+    let mut result = text.to_string();
+    while !result.is_empty() && Span::raw(result.as_str()).width() + 1 > width {
+        result.pop();
+    }
+    result.push('…');
+    result
 }
 
 // Helper function to wrap text if needed - returns owned strings
@@ -217,13 +249,7 @@ fn create_wrapped_cell_for_column<'a>(
                 .and_then(|hex| Some(hex_to_color(hex.as_str())))
                 .unwrap_or(Color::Reset);
             
-            let truncated = if project_name.len() > width as usize {
-                format!("{}…", &project_name[..width.saturating_sub(1) as usize])
-            } else {
-                project_name
-            };
-            
-            Cell::from(truncated).style(Style::default().fg(project_color))
+            Cell::from(truncate_to_width(&project_name, width)).style(Style::default().fg(project_color))
         }
         TaskColumn::Labels => {
             if let Some(labels) = &task.labels {
@@ -300,12 +326,7 @@ fn create_wrapped_cell_for_column<'a>(
                 let wrapped = wrap_text_for_cell(&assignees, width, true);
                 Cell::from(wrapped)
             } else {
-                let truncated = if assignees.len() > width as usize {
-                    format!("{}…", &assignees[..width.saturating_sub(1) as usize])
-                } else {
-                    assignees
-                };
-                Cell::from(truncated)
+                Cell::from(truncate_to_width(&assignees, width))
             }
         }
         TaskColumn::Comments => match task.comment_count {
@@ -346,7 +367,10 @@ pub fn draw_tasks_table(f: &mut Frame, app: &App, area: Rect) {
     
     // Calculate optimal column widths
     let available_width = area.width.saturating_sub(enabled_columns.len() as u16 + 1); // Account for borders
-    let column_widths = calculate_column_widths(&enabled_columns, &app.tasks, app, available_width);
+    let content_widths: Vec<u16> = enabled_columns.iter()
+        .map(|column| content_width(column, &app.tasks, app))
+        .collect();
+    let column_widths = calculate_column_widths(&enabled_columns, &content_widths, available_width);
     
     let header_cells: Vec<Cell> = enabled_columns.iter()
         .map(|col| Cell::from(col.name.as_str()).style(Style::default().fg(Color::Red)))
@@ -492,3 +516,42 @@ pub fn draw_tasks_table(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(table, area);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(column_type: &str, min: u16, max: Option<u16>) -> TableColumn {
+        let max = max.map_or(String::new(), |m| format!(", max_width: {m}"));
+        serde_yaml::from_str(&format!(
+            "{{name: {column_type}, column_type: {column_type}, min_width: {min}{max}, enabled: true}}"
+        )).unwrap()
+    }
+
+    #[test]
+    fn capped_columns_fit_content_and_title_gets_the_rest() {
+        let columns = [
+            column("Id", 4, Some(5)),
+            column("Title", 25, None),
+            column("Project", 10, Some(18)),
+            column("Labels", 8, Some(20)),
+            column("Comments", 3, Some(4)),
+            column("Stage", 8, Some(20)),
+        ];
+        let columns: Vec<&TableColumn> = columns.iter().collect();
+        let content = [3, 60, 17, 18, 2, 8];
+
+        let widths = calculate_column_widths(&columns, &content, 100);
+        assert_eq!(widths, [4, 50, 17, 18, 3, 8]);
+
+        // Never wider than the table while the minimum widths fit
+        let widths = calculate_column_widths(&columns, &content, 65);
+        assert_eq!(widths.iter().sum::<u16>(), 65);
+        assert_eq!(widths[1], 25);
+    }
+
+    #[test]
+    fn truncation_is_safe_for_multibyte_text() {
+        assert_eq!(truncate_to_width("Küche", 5), "Küche");
+        assert_eq!(truncate_to_width("Küche", 3), "Kü…");
+    }
+}

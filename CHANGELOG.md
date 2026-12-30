@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Faster refresh**: Refresh runs in the background and loads only the current view: the selected project or saved filter, and done tasks only when they are shown. Pages load in parallel and compressed, comments follow after the tasks
 - **Faster start**: The first screen loads open tasks, projects, labels and filters in parallel
 - **Task details**: Comments are shown below the task details
+- **Column widths**: Columns with `max_width` only grow as wide as their content, the remaining space goes to columns without `max_width` (usually the task title)
 
 ### 🐛 Fixed
 - Editing or adding a task keeps the project selection, and a failed reload no longer empties the list
