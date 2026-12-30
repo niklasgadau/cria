@@ -31,11 +31,7 @@ pub async fn handle_confirmation_dialog(
                             debug_log(&format!("Task {} deleted from API", task_id));
                         }
                         drop(api_client_guard);
-                        let (tasks, project_map, project_colors) = client_clone.lock().await.get_tasks_with_projects().await.unwrap_or_default();
-                        app.all_tasks = tasks;
-                        app.project_map = project_map;
-                        app.project_colors = project_colors;
-                        app.apply_task_filter();
+                        crate::tui::refresh::reload_after_change(app, client_clone).await;
                         if let Some(task) = app.tasks.get(app.selected_task_index) {
                             app.flash_task_id = Some(task.id);
                             app.flash_start = Some(Local::now());

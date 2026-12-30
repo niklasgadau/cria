@@ -1,6 +1,6 @@
 use crate::vikunja::models::Task;
 use crate::tui::utils::{normalize_string, fuzzy_match_score};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Local, Datelike};
 use crate::config::CriaConfig;
 use crate::tui::app::form_edit_state::FormEditState;
@@ -86,6 +86,8 @@ pub struct App {
     pub active_project_override: Option<String>, // Project name override from current filter
     // Flash feedback state
     pub refreshing: bool,
+    pub local_changes: u64, // Counts task changes made here, so a refresh can tell that its response is outdated
+    pub done_tasks_loaded: HashSet<Option<i64>>, // Projects whose done tasks are in all_tasks (None: all projects)
     pub flash_task_id: Option<i64>,
     pub flash_start: Option<DateTime<Local>>,
     pub flash_cycle_count: usize,
@@ -245,6 +247,8 @@ impl App {
             current_filter_id: None,
             active_project_override: None,
             refreshing: false,
+            local_changes: 0,
+            done_tasks_loaded: HashSet::new(),
             flash_task_id: None,
             flash_start: None,
             flash_cycle_count: 0,
@@ -908,6 +912,12 @@ impl App {
         self.tasks.sort_by(|a, b| {
             for (column, sort_config) in sort_columns {
                 let ordering = match column.column_type {
+                    TaskColumn::Id => {
+                        match sort_config.direction {
+                            SortDirection::Asc => a.id.cmp(&b.id),
+                            SortDirection::Desc => b.id.cmp(&a.id),
+                        }
+                    }
                     TaskColumn::Title => {
                         let cmp = normalize_string(&a.title).cmp(&normalize_string(&b.title));
                         match sort_config.direction {

@@ -42,12 +42,7 @@ pub fn draw_task_details(f: &mut Frame, app: &App, area: Rect) {
             }
         }
 
-        // Comments, directly below the description
-        if let Some(comments) = task.comments.as_deref().filter(|c| !c.is_empty()) {
-            details_lines.extend(comment_lines(comments, text_width));
-        }
-
-                // Project
+        // Project
         if task.project_id > 0 {
             if let Some(project_name) = app.project_map.get(&task.project_id) {
                 let color = app.project_colors.get(&task.project_id)
@@ -646,6 +641,12 @@ pub fn draw_task_details(f: &mut Frame, app: &App, area: Rect) {
                     Span::raw(index.to_string())
                 ]));
             }
+        }
+
+        // Comments last, below all task details
+        if let Some(comments) = task.comments.as_deref().filter(|c| !c.is_empty()) {
+            details_lines.push(Line::from(""));
+            details_lines.extend(comment_lines(comments, text_width));
         }
 
         details_lines

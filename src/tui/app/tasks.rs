@@ -38,6 +38,7 @@ impl App {
         } else {
             return None;
         };
+        self.local_changes += 1;
         // Call API to update favorite status
         match client.set_task_favorite(task_id as u64, is_favorite).await {
             Ok(_) => {
@@ -303,6 +304,7 @@ impl App {
         }
     }
     pub fn add_to_undo_stack(&mut self, action: UndoableAction) { 
+        self.local_changes += 1;
         // Clear redo stack when a new action is performed
         self.redo_stack.clear();
         

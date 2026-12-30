@@ -128,14 +128,68 @@ impl App {
         
         // If we're currently viewing a specific project, apply project filter (which includes task filter)
         // Otherwise, just apply the task filter to all tasks
-        if self.current_project_id.is_some() {
-            self.apply_project_filter();
+        self.keep_selection(|app| if app.current_project_id.is_some() {
+            app.apply_project_filter();
         } else {
-            self.apply_task_filter();
+            app.apply_task_filter();
+        });
+    }
+    pub fn shows_open_tasks_only(&self) -> bool {
+        matches!(self.task_filter, crate::tui::app::task_filter::TaskFilter::ActiveOnly)
+    }
+
+    /// The view shows done tasks, but they have not been loaded.
+    pub fn needs_done_tasks(&self) -> bool {
+        !self.shows_open_tasks_only()
+            && self.current_filter_id.is_none()
+            && !self.done_tasks_loaded.contains(&None)
+            && !self.done_tasks_loaded.contains(&self.current_project_id)
+    }
+
+    pub fn mark_done_tasks_loaded(&mut self, project: Option<i64>) {
+        self.done_tasks_loaded.insert(project);
+    }
+
+    /// An open dialog acts on the selected task.
+    pub fn dialog_uses_selection(&self) -> bool {
+        self.show_add_subtask_modal || self.show_subtask_modal || self.show_quick_actions_modal
+    }
+
+    /// Take over freshly loaded tasks of one project or of all projects (None).
+    pub fn apply_refreshed_tasks(&mut self, project: Option<i64>, open_only: bool, tasks: Vec<crate::vikunja::models::Task>) {
+        let loaded: std::collections::HashSet<i64> = tasks.iter().map(|t| t.id).collect();
+        // What was not loaded again is gone, unless the request did not cover it
+        self.all_tasks.retain(|t| !loaded.contains(&t.id)
+            && (project.is_some_and(|id| t.project_id != id) || (open_only && t.done)));
+        self.all_tasks.extend(tasks);
+        if open_only {
+            self.done_tasks_loaded.clear(); // tasks closed elsewhere are missing now
+        } else {
+            self.mark_done_tasks_loaded(project);
+        }
+        if self.current_filter_id.is_none() {
+            self.keep_selection(|app| app.reapply_current_filters());
         }
     }
+
+    /// Take over the freshly loaded tasks of a saved filter.
+    pub fn apply_refreshed_filter(&mut self, filter_id: i64, tasks: Vec<crate::vikunja::models::Task>) {
+        if self.current_filter_id == Some(filter_id) {
+            self.keep_selection(|app| app.apply_filter_tasks(tasks));
+        }
+    }
+
+    /// Keep the same task selected while the list changes.
+    pub(super) fn keep_selection(&mut self, change: impl FnOnce(&mut Self)) {
+        let selected = self.get_selected_task().map(|t| t.id);
+        change(self);
+        self.selected_task_index = self.tasks.iter()
+            .position(|t| Some(t.id) == selected)
+            .unwrap_or_else(|| self.selected_task_index.min(self.tasks.len().saturating_sub(1)));
+    }
+
     pub fn update_all_tasks(&mut self, tasks: Vec<crate::vikunja::models::Task>) {
-        self.all_tasks = tasks.clone();
+        self.all_tasks = tasks;
         self.reapply_current_filters();
     }
 

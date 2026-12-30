@@ -17,6 +17,7 @@ CRIA features a flexible column system that allows you to customize how task inf
 
 | Column Type | Description | Example Content | Wrapping Recommended |
 |------------|-------------|-----------------|---------------------|
+| `Id` | Global task ID, as in the web URL | "692" | ❌ No |
 | `Title` | Task title/name | "Fix bug in authentication system" | ✅ Yes |
 | `Project` | Project name | "Work", "Personal", "Home" | ❌ No |
 | `Labels` | Task labels/tags | "urgent, bug, backend" | ✅ Yes |

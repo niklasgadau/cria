@@ -165,6 +165,7 @@ fn create_wrapped_cell_for_column<'a>(
     let should_wrap = column.wrap_text.unwrap_or(false);
     
     match &column.column_type {
+        TaskColumn::Id => Cell::from(task.id.to_string()),
         TaskColumn::Title => {
             use ratatui::text::{Span, Line};
             let mut spans = Vec::new();

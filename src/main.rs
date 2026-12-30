@@ -238,40 +238,30 @@ async fn tokio_main(api_url: String, api_key: String, default_project: String, c
     let config_clone = config.clone();
     let app = Arc::new(Mutex::new(App::new_with_config(config.expect("Config required"), default_project.clone())));
     
-    // Test API connection
-    {
-        let api_client_guard = api_client.lock().await;
-        match api_client_guard.test_connection().await {
-            Ok(true) => {
-                debug_log("SUCCESS: Connected to Vikunja API");
-            }
-            Ok(false) => {
-                debug_log("WARNING: Failed to connect to Vikunja API");
-                debug_log("The app requires a connection to the api.");
-            }
-            Err(e) => {
-                debug_log(&format!("WARNING: Failed to connect to Vikunja API: {}", e));
-                debug_log("The app requires a connection to the api.");
-            }
-        }
-    }
-
     let client_clone = api_client.clone();
 
-    // Load tasks and projects before starting the UI
-    let (tasks, project_map, project_colors) = client_clone.lock().await.get_tasks_with_projects().await.unwrap_or_default();
-    debug_log(&format!("Fetched {} tasks from API", tasks.len()));
-    // Fetch all labels from API
-    let all_labels = client_clone.lock().await.get_all_labels().await.unwrap_or_default();
-    debug_log(&format!("Fetched {} labels from API", all_labels.len()));
-    if let Some(first) = tasks.get(0) {
-        debug_log(&format!("First task: {:?}", first));
-    } else {
-        debug_log("No tasks returned from API");
+    // Load everything the first screen needs side by side. Done tasks follow when a view shows them.
+    let client = api_client.lock().await.clone();
+    let (connection, tasks, projects, all_labels, filters) = tokio::join!(
+        client.test_connection(),
+        client.get_tasks(None, true),
+        client.get_project_maps(),
+        client.get_all_labels(),
+        client.get_saved_filters(),
+    );
+    match connection {
+        Ok(true) => debug_log("SUCCESS: Connected to Vikunja API"),
+        Ok(false) => debug_log("WARNING: Failed to connect to Vikunja API. The app requires a connection to the api."),
+        Err(e) => debug_log(&format!("WARNING: Failed to connect to Vikunja API: {}. The app requires a connection to the api.", e)),
     }
-    // Fetch saved filters (views) from backend
-    let filters = client_clone.lock().await.get_saved_filters().await.unwrap_or_default();
-    debug_log(&format!("Fetched {} saved filters from backend", filters.len()));
+    if let Err(ref e) = tasks {
+        app.lock().await.show_toast(format!("Loading tasks failed: {}", e));
+    }
+    let tasks = tasks.unwrap_or_default();
+    let (project_map, project_colors) = projects.unwrap_or_default();
+    let all_labels = all_labels.unwrap_or_default();
+    let filters = filters.unwrap_or_default();
+    debug_log(&format!("Fetched {} tasks, {} labels and {} saved filters from API", tasks.len(), all_labels.len(), filters.len()));
     {
         let mut app_guard = app.lock().await;
         // Projects first: update_all_tasks sorts by project name
@@ -303,7 +293,6 @@ async fn tokio_main(api_url: String, api_key: String, default_project: String, c
         debug_log(&format!("App filtered_projects: {:?}", app_guard.filtered_projects));
         debug_log(&format!("App show_project_picker: {} show_filter_picker: {}", app_guard.show_project_picker, app_guard.show_filter_picker));
         debug_log(&format!("App keybindings: q(quit), d(toggle), D(delete), f(filter), a(add), e(edit), p(project)"));
-        debug_log(&format!("App initial tasks: {:?}", app_guard.tasks));
         debug_log(&format!("App initial filters: {:?}", app_guard.filters));
         debug_log(&format!("App initial project_map: {:?}", app_guard.project_map));
         debug_log(&format!("App filters after set_filters: {:?}", app_guard.filters));

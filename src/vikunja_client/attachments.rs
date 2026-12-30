@@ -3,6 +3,7 @@ use std::path::Path;
 use tokio::fs;
 use crate::vikunja::models::Attachment;
 
+#[derive(Clone)]
 pub struct AttachmentClient {
     client: Client,
     base_url: String,

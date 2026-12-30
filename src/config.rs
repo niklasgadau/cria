@@ -277,6 +277,8 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum TaskColumn {
+    #[serde(alias = "ID")]
+    Id,
     Title,
     Project,
     Labels,
@@ -350,6 +352,7 @@ impl TaskColumn {
     #[allow(dead_code)]
     pub fn get_display_name(&self) -> &'static str {
         match self {
+            TaskColumn::Id => "ID",
             TaskColumn::Title => "Title",
             TaskColumn::Project => "Project",
             TaskColumn::Labels => "Labels",

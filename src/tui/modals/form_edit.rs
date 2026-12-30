@@ -278,20 +278,14 @@ async fn save_form_task(
                 debug_log(&format!("SUCCESS: Task updated from form! ID: {:?}, Title: '{}' Description: {:?}", task.id, task.title, task.description));
                 
                 // Refresh tasks and inject updated task details
-                let (mut tasks, project_map, project_colors) = client_clone.lock().await.get_tasks_with_projects().await.unwrap_or_default();
-                for t in &mut tasks {
-                    if t.id == task.id {
-                        // The single-task response has no comment_count, keep the one from the list
-                        let comment_count = t.comment_count;
-                        *t = task.clone();
-                        t.comment_count = comment_count;
-                        break;
-                    }
+                crate::tui::refresh::reload_after_change(app, client_clone).await;
+                if let Some(t) = app.all_tasks.iter_mut().find(|t| t.id == task.id) {
+                    // The single-task response has no comment_count, keep the one from the list
+                    let comment_count = t.comment_count;
+                    *t = task.clone();
+                    t.comment_count = comment_count;
                 }
-                app.all_tasks = tasks;
-                app.project_map = project_map;
-                app.project_colors = project_colors;
-                app.apply_task_filter();
+                app.reapply_current_filters();
                 
                 // Flash the updated task
                 app.flash_task_id = Some(task.id);

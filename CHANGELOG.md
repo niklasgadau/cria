@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ✨ Added
 - **Stage column**: New `Stage` task-list column showing `ready`, `progress`, `review` or `done`, derived from the `in-progress` / `in-review` labels and the done flag
+- **Id column**: New `Id` task-list column showing the global task ID
+
+### ⚡ Changed
+- **Faster refresh**: Refresh runs in the background and loads only the current view: the selected project or saved filter, and done tasks only when they are shown. Pages load in parallel and compressed, comments follow after the tasks
+- **Faster start**: The first screen loads open tasks, projects, labels and filters in parallel
+- **Task details**: Comments are shown below the task details
+
+### 🐛 Fixed
+- Editing or adding a task keeps the project selection, and a failed reload no longer empties the list
+- Saved filters with more than one page of tasks load completely
+- Creating a subtask reloads the list instead of showing "Refreshing..." forever
 
 ## [1.2.0] - 2025-07-31
 

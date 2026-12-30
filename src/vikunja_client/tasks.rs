@@ -11,6 +11,12 @@ use crate::debug::debug_log;
 use crate::vikunja_client::VikunjaUser;
 use serde_json;
 
+/// Page requests that run side by side.
+const PARALLEL_PAGES: u32 = 6;
+
+/// A list request that hangs must not block later refreshes.
+const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VikunjaTask {
     pub id: Option<u64>,
@@ -194,24 +200,18 @@ impl super::VikunjaClient {
 
     pub async fn get_task_detailed(&self, task_id: u64) -> Result<crate::vikunja::models::Task, reqwest::Error> {
         let url = format!("{}/api/v1/tasks/{}", self.base_url, task_id);
-        let response = self.client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.auth_token))
-            .send()
-            .await?;
-            
-        let mut task: crate::vikunja::models::Task = response.json().await?;
-        
-        // Now fetch comments separately and merge them into the task
-        match self.get_comments(task_id).await {
-            Ok(comments) => {
-                task.comments = Some(comments);
-            }
-            Err(_e) => {
-                // Keep comments as None if fetching fails
-            }
-        }
-        
+        let request = async {
+            self.client
+                .get(&url)
+                .header("Authorization", format!("Bearer {}", self.auth_token))
+                .send()
+                .await?
+                .json::<crate::vikunja::models::Task>()
+                .await
+        };
+        let (task, comments) = tokio::join!(request, self.get_comments(task_id));
+        let mut task = task?;
+        task.comments = comments.ok(); // None if fetching fails
         Ok(task)
     }
 
@@ -585,226 +585,79 @@ impl super::VikunjaClient {
         Ok(())
     }
 
-    pub async fn get_tasks_with_projects(&self) -> Result<(
-        Vec<crate::vikunja::models::Task>,
-        std::collections::HashMap<i64, String>,
-        std::collections::HashMap<i64, String>,
-    ), reqwest::Error> {
-        // Fetch projects
-        let url = format!("{}/api/v1/projects", self.base_url);
-        let projects_resp = self.client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.auth_token))
-            .send()
-            .await?;
-        let projects: Vec<crate::vikunja::models::Project> = projects_resp.json().await?;
-        // Build project_map and project_colors
-        let mut project_map = std::collections::HashMap::new();
-        let mut project_colors = std::collections::HashMap::new();
-        for project in &projects {
-            project_map.insert(project.id, project.title.clone());
-            project_colors.insert(project.id, project.hex_color.clone());
+    /// Tasks of one project (a saved filter is a project with a negative id) or of all projects.
+    /// `open_only` leaves out done tasks, which are most of the data.
+    pub async fn get_tasks(&self, project: Option<i64>, open_only: bool) -> ReqwestResult<Vec<crate::vikunja::models::Task>> {
+        let path = match project {
+            Some(id) => format!("projects/{}/tasks", id),
+            None => "tasks".to_string(),
+        };
+        let mut query = vec![("expand", "comment_count"), ("per_page", "250")];
+        // A saved filter keeps the order it defines itself
+        if project.is_none_or(|id| id > 0) {
+            query.extend([("sort_by", "id"), ("order_by", "desc")]);
         }
-        // Fetch all tasks using comprehensive method
-        debug_log("Starting comprehensive task fetch after task creation...");
-        
-        let tasks = self.get_all_tasks_comprehensive().await?;
-        
-        Ok((tasks, project_map, project_colors))
-    }
+        if open_only {
+            query.push(("filter", "done = false"));
+        }
 
-    pub async fn get_all_tasks_comprehensive(&self) -> Result<Vec<crate::vikunja::models::Task>, reqwest::Error> {
-        debug_log("Starting comprehensive task fetch...");
-        
-        // Method 1: Try paginated /api/v1/tasks
-        match self.get_tasks_paginated().await {
-            Ok(tasks) => {
-                debug_log(&format!("Method 1 (paginated): Success, got {} tasks", tasks.len()));
-                return Ok(tasks);
+        let (mut tasks, pages) = self.get_task_page(&path, &query, 1).await?;
+        // The first response names the number of pages: load the others side by side
+        let mut next_page = 2;
+        while next_page <= pages {
+            let mut requests = tokio::task::JoinSet::new();
+            for page in next_page..=pages.min(next_page + PARALLEL_PAGES - 1) {
+                let (client, path, query) = (self.clone(), path.clone(), query.clone());
+                requests.spawn(async move { (page, client.get_task_page(&path, &query, page).await) });
             }
-            Err(e) => {
-                debug_log(&format!("Method 1 (paginated) failed: {}", e));
+            next_page += PARALLEL_PAGES;
+            let mut loaded = Vec::new();
+            while let Some(joined) = requests.join_next().await {
+                let (page, result) = joined.expect("loading a task page panicked");
+                loaded.push((page, result?.0));
             }
+            loaded.sort_by_key(|(page, _)| *page);
+            tasks.extend(loaded.into_iter().flat_map(|(_, page_tasks)| page_tasks));
         }
-        
-        // Method 2: Try simple /api/v1/tasks with high limit
-        match self.get_tasks_simple_with_limit().await {
-            Ok(tasks) => {
-                debug_log(&format!("Method 2 (simple with limit): Success, got {} tasks", tasks.len()));
-                return Ok(tasks);
-            }
-            Err(e) => {
-                debug_log(&format!("Method 2 (simple with limit) failed: {}", e));
-            }
-        }
-        
-        // Method 3: Aggregate tasks from all projects
-        match self.get_tasks_from_all_projects().await {
-            Ok(tasks) => {
-                debug_log(&format!("Method 3 (from all projects): Success, got {} tasks", tasks.len()));
-                return Ok(tasks);
-            }
-            Err(e) => {
-                debug_log(&format!("Method 3 (from all projects) failed: {}", e));
-                return Err(e);
-            }
-        }
-    }
-    
-    async fn get_tasks_paginated(&self) -> Result<Vec<crate::vikunja::models::Task>, reqwest::Error> {
-        let mut all_tasks = Vec::new();
-        let mut page = 1;
-        let per_page = 250; // Use a reasonable page size
-        
-        debug_log("Starting paginated task fetch...");
-        
-        loop {
-            // Use comprehensive parameters to get all tasks (done and not done)
-            let url = format!("{}/api/v1/tasks?page={}&per_page={}&sort_by=id&order_by=desc&filter_include_nulls=true&expand=comment_count", 
-                             self.base_url, page, per_page);
-            
-            debug_log(&format!("Fetching page {} with URL: {}", page, url));
-            
-            let tasks_resp = self.client
-                .get(&url)
-                .header("Authorization", format!("Bearer {}", self.auth_token))
-                .send()
-                .await?;
-                
-            let status = tasks_resp.status();
-            debug_log(&format!("Page {} response status: {}", page, status));
-            
-            if !status.is_success() {
-                let error_text = tasks_resp.text().await.unwrap_or_default();
-                debug_log(&format!("Page {} failed with error: {} characters", page, error_text.len()));
-                break;
-            }
-                
-            let page_tasks: Vec<crate::vikunja::models::Task> = tasks_resp.json().await?;
-            let page_count = page_tasks.len();
-            
-            debug_log(&format!("Page {} returned {} tasks", page, page_count));
-            
-            // Check if this page contains task 147
-            if page_tasks.iter().any(|t| t.id == 147) {
-                debug_log(&format!("✓ Found task 147 on page {}", page));
-            }
-            
-            all_tasks.extend(page_tasks);
-            
-            // If we got fewer tasks than requested, we've reached the end
-            if page_count == 0 {
-                debug_log(&format!("Reached end of pagination on page {} (got {} < {})", page, page_count, per_page));
-                break;
-            }
-            
-            page += 1;
-            if page > 100 { // Safety check to prevent infinite loops
-                debug_log("Hit pagination safety limit of 100 pages");
-                break;
-            }
-        }
-        
-        debug_log(&format!("Pagination complete: {} total tasks across {} pages", all_tasks.len(), page - 1));
-        Ok(all_tasks)
-    }
-    
-    async fn get_tasks_simple_with_limit(&self) -> Result<Vec<crate::vikunja::models::Task>, reqwest::Error> {
-        // Try with a very high limit and include nulls to get everything
-        let url = format!("{}/api/v1/tasks?per_page=10000&filter_include_nulls=true&expand=comment_count&sort_by=id&order_by=desc", self.base_url);
-        
-        debug_log(&format!("Trying simple fetch with high limit: {}", url));
-        
-        let tasks_resp = self.client
-            .get(&url)
-            .header("Authorization", format!("Bearer {}", self.auth_token))
-            .send()
-            .await?;
-            
-        let status = tasks_resp.status();
-        debug_log(&format!("Simple fetch response status: {}", status));
-        
-        if !status.is_success() {
-            let error_text = tasks_resp.text().await.unwrap_or_default();
-            debug_log(&format!("Simple fetch failed: {} characters", error_text.len()));
-            // Force a proper reqwest error by making a bad request
-            let _bad_response = self.client.get("http://localhost:1/invalid").send().await;
-            return Err(_bad_response.unwrap_err());
-        }
-        
-        let tasks: Vec<crate::vikunja::models::Task> = tasks_resp.json().await?;
-        debug_log(&format!("Simple fetch returned {} tasks", tasks.len()));
-        
-        if tasks.iter().any(|t| t.id == 147) {
-            debug_log("✓ Found task 147 in simple fetch");
-        } else {
-            debug_log("✗ Task 147 not found in simple fetch");
-        }
-        
+
+        // A task created while loading moves others to the next page
+        let mut seen = std::collections::HashSet::new();
+        tasks.retain(|t| seen.insert(t.id));
+        debug_log(&format!("Loaded {} tasks from {} page(s) of {}", tasks.len(), pages, path));
         Ok(tasks)
     }
-    
-    async fn get_tasks_from_all_projects(&self) -> Result<Vec<crate::vikunja::models::Task>, reqwest::Error> {
-        debug_log("Fetching tasks from all projects individually...");
-        
-        // Get all projects first
-        let projects_url = format!("{}/api/v1/projects", self.base_url);
-        let projects_resp = self.client
-            .get(&projects_url)
+
+    /// One page of tasks and the total number of pages.
+    async fn get_task_page(&self, path: &str, query: &[(&str, &str)], page: u32) -> ReqwestResult<(Vec<crate::vikunja::models::Task>, u32)> {
+        let response = self.client
+            .get(format!("{}/api/v1/{}", self.base_url, path))
+            .query(query)
+            .query(&[("page", page)])
             .header("Authorization", format!("Bearer {}", self.auth_token))
+            .timeout(LIST_TIMEOUT)
             .send()
+            .await?
+            .error_for_status()?;
+        let pages = response.headers()
+            .get("x-pagination-total-pages")
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .unwrap_or(1);
+        Ok((response.json().await?, pages))
+    }
+
+    /// Names and colors of all projects by id.
+    pub async fn get_project_maps(&self) -> ReqwestResult<(HashMap<i64, String>, HashMap<i64, String>)> {
+        let projects: Vec<crate::vikunja::models::Project> = self.client
+            .get(format!("{}/api/v1/projects", self.base_url))
+            .header("Authorization", format!("Bearer {}", self.auth_token))
+            .timeout(LIST_TIMEOUT)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
             .await?;
-        let projects: Vec<crate::vikunja::models::Project> = projects_resp.json().await?;
-        
-        debug_log(&format!("Found {} projects to fetch tasks from", projects.len()));
-        
-        let mut all_tasks = Vec::new();
-        
-        // Get tasks from each project with comprehensive parameters
-        for project in projects {
-            let tasks_url = format!("{}/api/v1/projects/{}/tasks?per_page=10000&filter_include_nulls=true&expand=comment_count&sort_by=id&order_by=desc", 
-                                   self.base_url, project.id);
-            debug_log(&format!("Fetching tasks from project {} ({}): {}", project.id, project.title, tasks_url));
-            
-            match self.client
-                .get(&tasks_url)
-                .header("Authorization", format!("Bearer {}", self.auth_token))
-                .send()
-                .await
-            {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        match resp.json::<Vec<crate::vikunja::models::Task>>().await {
-                            Ok(mut project_tasks) => {
-                                debug_log(&format!("Project {} returned {} tasks", project.id, project_tasks.len()));
-                                
-                                // Check if this project contains task 147
-                                if project_tasks.iter().any(|t| t.id == 147) {
-                                    debug_log(&format!("✓ Found task 147 in project {} ({})", project.id, project.title));
-                                }
-                                
-                                all_tasks.append(&mut project_tasks);
-                            }
-                            Err(e) => {
-                                debug_log(&format!("Failed to parse tasks from project {}: {}", project.id, e));
-                                continue;
-                            }
-                        }
-                    } else {
-                        debug_log(&format!("Project {} returned status: {}", project.id, status));
-                        continue;
-                    }
-                }
-                Err(e) => {
-                    debug_log(&format!("Failed to fetch from project {}: {}", project.id, e));
-                    continue;
-                }
-            }
-        }
-        
-        debug_log(&format!("Project aggregation complete: {} total tasks", all_tasks.len()));
-        Ok(all_tasks)
+        let colors = projects.iter().map(|p| (p.id, p.hex_color.clone())).collect();
+        Ok((projects.into_iter().map(|p| (p.id, p.title)).collect(), colors))
     }
 
     // Helper methods for form editing

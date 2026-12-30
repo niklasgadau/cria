@@ -27,6 +27,7 @@ pub use attachments::*;
 pub mod relations;
 // pub use relations::*; // Disabled: unused import
 
+#[derive(Clone)]
 pub struct VikunjaClient {
     client: Client,
     base_url: String,

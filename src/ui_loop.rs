@@ -9,7 +9,7 @@ use crate::tui::app::state::App;
 use crate::tui::events::EventHandler;
 use crate::tui::ui::main::draw;
 use crate::vikunja_client::VikunjaClient;
-// dispatch_key and refresh_from_api moved here from main.rs
+use crate::tui::refresh::{fetch_selected_task_details, start_refresh};
 use crate::tui::modals::{handle_quick_add_modal, handle_edit_modal, handle_form_edit_modal};
 
 /// Run the main UI event loop
@@ -26,7 +26,10 @@ pub async fn run_ui(
     loop {
         
         {
-            let app_guard = app.lock().await;
+            let mut app_guard = app.lock().await;
+            if app_guard.needs_done_tasks() {
+                start_refresh(&mut app_guard, &app, &client_clone);
+            }
             terminal.draw(|f| draw(f, &app_guard))?;
         }
 
@@ -454,7 +457,8 @@ pub async fn run_ui(
                                                         app_guard.add_debug_message(format!("Task {} is now a subtask of {}", new_task_id, parent_task_id));
                                                         
                                                         // Refresh tasks to show the new subtask
-                                                        app_guard.refreshing = true;
+                                                        app_guard.local_changes += 1;
+                                                        start_refresh(&mut app_guard, &app, &client_clone);
                                                     }
                                                     Err(e) => {
                                                         app_guard.show_toast(format!("Created task but failed to make it a subtask: {}", e));
@@ -799,13 +803,7 @@ pub async fn run_ui(
                     continue;
                 }
                 if key.code == KeyCode::Char('r') {
-                    drop(app_guard);
-                    let mut app_guard = app.lock().await;
-                    refresh_from_api(&mut *app_guard, &client_clone).await;
-                    // Comments may have changed too: drop cached details, reload the selected task
-                    let selected_id = app_guard.get_selected_task().map(|t| t.id);
-                    app_guard.detailed_task_cache.retain(|id, _| Some(*id) == selected_id);
-                    reload_selected_task_details(&app_guard, &app, &client_clone);
+                    start_refresh(&mut app_guard, &app, &client_clone);
                     continue;
                 }
 
@@ -833,32 +831,6 @@ pub async fn run_ui(
 }
 
 /// Handle key events, return true if event was handled
-/// Loads the selected task with comments in the background, unless it is already cached.
-fn fetch_selected_task_details(app_guard: &App, app: &Arc<Mutex<App>>, client: &Arc<Mutex<VikunjaClient>>) {
-    let Some(task) = app_guard.get_selected_task() else { return };
-    let task_id = task.id;
-    if app_guard.detailed_task_cache.contains_key(&task_id) {
-        return;
-    }
-    reload_selected_task_details(app_guard, app, client);
-}
-
-/// Loads the selected task with comments in the background, replacing any cached version.
-fn reload_selected_task_details(app_guard: &App, app: &Arc<Mutex<App>>, client: &Arc<Mutex<VikunjaClient>>) {
-    let Some(task) = app_guard.get_selected_task() else { return };
-    let task_id = task.id;
-    let client = client.clone();
-    let app = app.clone();
-    tokio::spawn(async move {
-        let result = client.lock().await.get_task_detailed(task_id as u64).await;
-        let mut app_guard = app.lock().await;
-        match result {
-            Ok(detailed_task) => app_guard.cache_detailed_task(detailed_task),
-            Err(e) => app_guard.add_debug_message(format!("Failed to load details for task {}: {}", task_id, e)),
-        }
-    });
-}
-
 fn dispatch_key(app: &mut App, key: KeyEvent, terminal: &Terminal<CrosstermBackend<std::io::Stdout>>) -> bool {
     use crate::tui::modals::utils::try_show_modal;
     use KeyCode::*;
@@ -1115,65 +1087,6 @@ fn dispatch_key(app: &mut App, key: KeyEvent, terminal: &Terminal<CrosstermBacke
     }
 }
 
-/// Refresh tasks from API (stub implementation)
-async fn refresh_from_api(
-    app: &mut App,
-    client: &Arc<Mutex<VikunjaClient>>,
-) {
-    app.refreshing = true;
-    
-    // Save current filter state before refresh
-    let current_filter_id = app.current_filter_id;
-    let current_project_id = app.current_project_id;
-    let current_task_filter = app.task_filter.clone();
-    let active_project_override = app.active_project_override.clone();
-    
-    let client = client.lock().await;
-    match client.get_tasks_with_projects().await {
-        Ok((tasks, project_map, project_colors)) => {
-            app.all_tasks = tasks;
-            app.project_map = project_map;
-            app.project_colors = project_colors;
-            
-            // Reapply the current filter state after refresh
-            if let Some(filter_id) = current_filter_id {
-                // If a saved filter was active, reapply it
-                app.current_filter_id = Some(filter_id);
-                app.active_project_override = active_project_override;
-                
-                // Fetch tasks for the filter
-                match client.get_tasks_for_filter(filter_id).await {
-                    Ok(filter_tasks) => {
-                        app.apply_filter_tasks(filter_tasks);
-                        app.show_toast("Refreshed with filter applied!".to_string());
-                    },
-                    Err(e) => {
-                        app.add_debug_message(format!("Failed to fetch filter tasks after refresh: {}", e));
-                        // Fall back to applying task filter to all tasks
-                        app.apply_task_filter();
-                        app.show_toast("Refreshed! (Filter fetch failed)".to_string());
-                    }
-                }
-            } else if current_project_id.is_some() {
-                // If a project was selected, reapply project filter
-                app.current_project_id = current_project_id;
-                app.task_filter = current_task_filter;
-                app.apply_project_filter();
-                app.show_toast("Refreshed with project filter applied!".to_string());
-            } else {
-                // If no special filter was active, just apply the task filter
-                app.task_filter = current_task_filter;
-                app.apply_task_filter();
-                app.show_toast("Refreshed!".to_string());
-            }
-        }
-        Err(e) => {
-            app.show_toast(format!("Refresh failed: {}", e));
-        }
-    }
-    app.refreshing = false;
-}
-
 /// Apply quick action and sync with API (extracted from old main.rs)
 async fn apply_quick_action_and_sync(
     app: &mut App,
@@ -1182,6 +1095,7 @@ async fn apply_quick_action_and_sync(
 ) {
     match app.apply_quick_action(&action) {
         Ok(_) => {
+            app.local_changes += 1;
             app.add_debug_message(format!("Quick action applied: {} -> {}", action.key, action.target));
             
             // Update the task on the server - handle labels differently

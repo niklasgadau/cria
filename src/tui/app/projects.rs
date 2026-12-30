@@ -61,12 +61,12 @@ impl App {
                 self.project_picker_input = project_name.clone();
                 self.hide_project_picker();
                 // Apply task filter to show all tasks respecting current filter (Active/All/Completed)
-                self.apply_task_filter();
+                self.keep_selection(|app| app.apply_task_filter());
             } else {
                 self.current_project_id = Some(project_id);
                 self.project_picker_input = project_name.clone();
                 self.hide_project_picker();
-                self.apply_project_filter();
+                self.keep_selection(|app| app.apply_project_filter());
             }
         }
     }

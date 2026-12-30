@@ -117,11 +117,7 @@ pub async fn handle_edit_modal(
                         app.flash_task_id = task.id.map(|id| id as i64);
                         app.flash_start = Some(Local::now());
                         drop(api_client_guard);
-                        let (tasks, project_map, project_colors) = client_clone.lock().await.get_tasks_with_projects().await.unwrap_or_default();
-                        app.all_tasks = tasks;
-                        app.project_map = project_map;
-                        app.project_colors = project_colors;
-                        app.apply_task_filter();
+                        crate::tui::refresh::reload_after_change(app, client_clone).await;
                         debug_log(&format!("Tasks refreshed. Total tasks: {}", app.tasks.len()));
                     }
                     Err(e) => {
