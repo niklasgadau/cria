@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Stage column**: New `Stage` task-list column showing `ready`, `progress`, `review` or `done`, derived from the `in-progress` / `in-review` labels and the done flag
 - **Id column**: New `Id` task-list column showing the global task ID
 
+- **Auto-refresh**: `auto_refresh` and `refresh_interval_seconds` now take effect. The current view reloads in the background, but not while a dialog is open
+- **Refresh on project switch**: Selecting a project reloads it in the background and clears an active saved filter
+
 ### ⚡ Changed
 - **Faster refresh**: Refresh runs in the background and loads only the current view: the selected project or saved filter, and done tasks only when they are shown. Pages load in parallel and compressed, comments follow after the tasks
 - **Faster start**: The first screen loads open tasks, projects, labels and filters in parallel

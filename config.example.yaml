@@ -21,7 +21,7 @@ default_project: "Inbox"
 # Auto-refresh configuration
 # Automatically refresh task data from the server
 auto_refresh: true                     # Enable/disable auto-refresh (default: true)
-refresh_interval_seconds: 300          # Refresh interval in seconds (default: 300 = 5 minutes)
+refresh_interval_seconds: 300          # Refresh interval in seconds (default: 300 = 5 minutes, 0 = off)
                                        # Minimum recommended: 60 seconds to avoid overwhelming the server
 
 # Quick actions for fast task modification

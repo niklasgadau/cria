@@ -86,6 +86,8 @@ pub struct App {
     pub active_project_override: Option<String>, // Project name override from current filter
     // Flash feedback state
     pub refreshing: bool,
+    pub refresh_requested: bool, // The view changed: reload it in the background
+    pub last_refresh: std::time::Instant, // End of the last refresh, for the auto-refresh interval
     pub local_changes: u64, // Counts task changes made here, so a refresh can tell that its response is outdated
     pub done_tasks_loaded: HashSet<Option<i64>>, // Projects whose done tasks are in all_tasks (None: all projects)
     pub flash_task_id: Option<i64>,
@@ -247,6 +249,8 @@ impl App {
             current_filter_id: None,
             active_project_override: None,
             refreshing: false,
+            refresh_requested: false,
+            last_refresh: std::time::Instant::now(),
             local_changes: 0,
             done_tasks_loaded: HashSet::new(),
             flash_task_id: None,

@@ -150,6 +150,38 @@ impl App {
         self.done_tasks_loaded.insert(project);
     }
 
+    /// A refresh is due without a key press: the view changed or the auto-refresh interval is over.
+    pub fn refresh_due(&self) -> bool {
+        if self.refresh_requested || self.needs_done_tasks() {
+            return true;
+        }
+        let interval = self.config.get_refresh_interval_seconds();
+        self.config.is_auto_refresh_enabled()
+            && interval > 0
+            && self.last_refresh.elapsed().as_secs() >= interval
+            && !self.dialog_open()
+    }
+
+    /// Any dialog is open. Auto-refresh waits until it is closed.
+    fn dialog_open(&self) -> bool {
+        self.dialog_uses_selection()
+            || self.show_quick_add_modal
+            || self.show_edit_modal
+            || self.show_form_edit_modal
+            || self.show_confirmation_dialog
+            || self.show_project_picker
+            || self.show_label_picker
+            || self.show_filter_picker
+            || self.show_help_modal
+            || self.show_advanced_help_modal
+            || self.show_advanced_features_modal
+            || self.show_sort_modal
+            || self.show_attachment_modal
+            || self.show_file_picker_modal
+            || self.show_url_modal
+            || self.show_comments_modal
+    }
+
     /// An open dialog acts on the selected task.
     pub fn dialog_uses_selection(&self) -> bool {
         self.show_add_subtask_modal || self.show_subtask_modal || self.show_quick_actions_modal

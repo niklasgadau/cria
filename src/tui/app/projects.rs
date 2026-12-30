@@ -56,6 +56,10 @@ impl App {
                 return;
             }
             // Normal (non-form) picker behavior
+            if self.current_filter_id.is_some() {
+                self.clear_filter(); // the last choice wins, a refresh must not bring the filter back
+            }
+            self.refresh_requested = true;
             if project_id == -1 {
                 self.current_project_id = None;
                 self.project_picker_input = project_name.clone();

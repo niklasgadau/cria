@@ -14,24 +14,26 @@ const DETAILS_DELAY: Duration = Duration::from_millis(120);
 const MAX_ATTEMPTS: u32 = 3;
 
 /// Refreshes the current view in the background. The comments of the selected task follow
-/// once the tasks are in. Does nothing while another refresh runs.
-pub fn start_refresh(app_guard: &mut App, app: &Arc<Mutex<App>>, client: &Arc<Mutex<VikunjaClient>>) {
+/// once the tasks are in. Does nothing while another refresh runs. Success is only
+/// announced when the user asked for the refresh.
+pub fn start_refresh(app_guard: &mut App, app: &Arc<Mutex<App>>, client: &Arc<Mutex<VikunjaClient>>, announce: bool) {
     if app_guard.refreshing {
         return;
     }
     app_guard.refreshing = true;
-    tokio::spawn(refresh(app.clone(), client.clone()));
+    tokio::spawn(refresh(app.clone(), client.clone(), announce));
 }
 
 /// Loads only what the current view shows: the saved filter, the selected project or all
 /// projects, and done tasks only when the view includes them.
-pub async fn refresh(app: Arc<Mutex<App>>, client: Arc<Mutex<VikunjaClient>>) {
+pub async fn refresh(app: Arc<Mutex<App>>, client: Arc<Mutex<VikunjaClient>>, announce: bool) {
     let api = client.lock().await.clone();
     let mut attempt = 0;
     loop {
         attempt += 1;
         let (filter, project, open_only, changes) = {
-            let app = app.lock().await;
+            let mut app = app.lock().await;
+            app.refresh_requested = false;
             (app.current_filter_id, app.current_project_id, app.shows_open_tasks_only(), app.local_changes)
         };
         let result = match (filter, project) {
@@ -60,10 +62,12 @@ pub async fn refresh(app: Arc<Mutex<App>>, client: Arc<Mutex<VikunjaClient>>) {
                     Some(filter_id) => app_guard.apply_refreshed_filter(filter_id, tasks),
                     None => app_guard.apply_refreshed_tasks(project, open_only, tasks),
                 }
-                if app_guard.needs_done_tasks() {
-                    continue; // the view was switched to done tasks meanwhile
+                if app_guard.refresh_requested || app_guard.needs_done_tasks() {
+                    continue; // the view was switched meanwhile
                 }
-                app_guard.show_toast("Refreshed!".to_string());
+                if announce {
+                    app_guard.show_toast("Refreshed!".to_string());
+                }
             }
             Err(e) => {
                 app_guard.mark_done_tasks_loaded(project); // no automatic retry, `r` tries again
@@ -71,6 +75,7 @@ pub async fn refresh(app: Arc<Mutex<App>>, client: Arc<Mutex<VikunjaClient>>) {
             }
         }
         app_guard.refreshing = false;
+        app_guard.last_refresh = std::time::Instant::now();
 
         // Comments may have changed too: drop cached details, reload the selected task
         let selected_id = app_guard.get_selected_task().map(|t| t.id);

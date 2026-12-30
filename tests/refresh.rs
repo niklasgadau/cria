@@ -119,7 +119,7 @@ async fn selected_project_loads_only_its_open_tasks_then_comments() {
     // 10 was closed or deleted elsewhere, 21 belongs to another project
     let app = app_with(vec![task(10, 1, false), task(12, 1, false), task(21, 2, false)], Some(1));
     app.lock().await.selected_task_index = 1; // task 12
-    start_refresh(&mut *app.lock().await, &app, &client);
+    start_refresh(&mut *app.lock().await, &app, &client, true);
     refreshed(&app).await;
     details_loaded(&app, 12).await;
 
@@ -138,7 +138,7 @@ async fn selected_project_loads_only_its_open_tasks_then_comments() {
 async fn all_projects_load_every_page() {
     let (client, log) = stub(Duration::ZERO).await;
     let app = app_with(vec![], None);
-    start_refresh(&mut *app.lock().await, &app, &client);
+    start_refresh(&mut *app.lock().await, &app, &client, true);
     refreshed(&app).await;
     let app = app.lock().await;
     assert_eq!(ids(&app.tasks), [11, 12, 21]);
@@ -153,7 +153,7 @@ async fn done_tasks_load_once_a_view_shows_them() {
     assert!(!app.lock().await.needs_done_tasks());
     app.lock().await.cycle_task_filter();
     assert!(app.lock().await.needs_done_tasks());
-    start_refresh(&mut *app.lock().await, &app, &client);
+    start_refresh(&mut *app.lock().await, &app, &client, true);
     refreshed(&app).await;
     let mut app = app.lock().await;
     assert!(!app.needs_done_tasks());
@@ -169,7 +169,7 @@ async fn failed_refresh_keeps_the_list_and_does_not_retry() {
     let (client, _) = stub(Duration::ZERO).await;
     let app = app_with(vec![task(91, 9, false)], Some(9));
     app.lock().await.task_filter = TaskFilter::All;
-    start_refresh(&mut *app.lock().await, &app, &client);
+    start_refresh(&mut *app.lock().await, &app, &client, true);
     refreshed(&app).await;
     let app = app.lock().await;
     assert_eq!(ids(&app.tasks), [91]);
@@ -180,7 +180,7 @@ async fn failed_refresh_keeps_the_list_and_does_not_retry() {
 async fn change_during_a_refresh_fetches_again() {
     let (client, log) = stub(Duration::from_millis(100)).await;
     let app = app_with(vec![task(11, 1, false)], Some(1));
-    start_refresh(&mut *app.lock().await, &app, &client);
+    start_refresh(&mut *app.lock().await, &app, &client, true);
     tokio::time::sleep(Duration::from_millis(40)).await;
     app.lock().await.toggle_task_completion();
     refreshed(&app).await;
@@ -231,4 +231,58 @@ fn switching_the_view_keeps_a_task_selected() {
     assert!(app.get_selected_task().is_some());
     app.cycle_task_filter(); // active only
     assert_eq!(app.get_selected_task().unwrap().id, 3);
+}
+
+fn pick_project(app: &mut App, id: i64) {
+    app.project_map = [(1, "One".to_string()), (2, "Two".to_string())].into();
+    app.show_project_picker();
+    app.selected_project_picker_index = app.filtered_projects.iter().position(|(p, _)| *p == id).unwrap();
+    app.select_project_picker();
+}
+
+#[tokio::test]
+async fn picking_a_project_reloads_it_and_drops_the_filter() {
+    let (client, _) = stub(Duration::ZERO).await;
+    let app = app_with(vec![task(11, 1, false)], None);
+    let mut guard = app.lock().await;
+    assert!(!guard.refresh_due());
+    guard.current_filter_id = Some(-5);
+    pick_project(&mut guard, 2);
+    assert_eq!(guard.current_filter_id, None);
+    assert!(guard.refresh_due());
+    start_refresh(&mut guard, &app, &client, false);
+    drop(guard);
+    refreshed(&app).await;
+    let app = app.lock().await;
+    assert_eq!(ids(&app.tasks), [21]);
+    assert!(!app.refresh_due());
+}
+
+#[tokio::test]
+async fn picking_a_project_during_a_refresh_loads_that_project_too() {
+    let (client, log) = stub(Duration::from_millis(100)).await;
+    let app = app_with(vec![task(11, 1, false)], Some(1));
+    start_refresh(&mut *app.lock().await, &app, &client, false);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    pick_project(&mut *app.lock().await, 2);
+    refreshed(&app).await;
+    assert_eq!(ids(&app.lock().await.tasks), [21]);
+    assert!(log.lock().unwrap().iter().any(|p| p.starts_with("/api/v1/projects/2/tasks")));
+}
+
+#[test]
+fn auto_refresh_follows_the_config_and_waits_for_dialogs() {
+    let mut app = App::new_with_config(CriaConfig::default(), "One".into());
+    app.config.refresh_interval_seconds = Some(60);
+    assert!(!app.refresh_due());
+    app.last_refresh = std::time::Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
+    assert!(app.refresh_due());
+    app.show_edit_modal = true;
+    assert!(!app.refresh_due());
+    app.show_edit_modal = false;
+    app.config.refresh_interval_seconds = Some(0);
+    assert!(!app.refresh_due());
+    app.config.refresh_interval_seconds = Some(60);
+    app.config.auto_refresh = Some(false);
+    assert!(!app.refresh_due());
 }

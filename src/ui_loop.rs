@@ -27,8 +27,8 @@ pub async fn run_ui(
         
         {
             let mut app_guard = app.lock().await;
-            if app_guard.needs_done_tasks() {
-                start_refresh(&mut app_guard, &app, &client_clone);
+            if app_guard.refresh_due() {
+                start_refresh(&mut app_guard, &app, &client_clone, false);
             }
             terminal.draw(|f| draw(f, &app_guard))?;
         }
@@ -458,7 +458,7 @@ pub async fn run_ui(
                                                         
                                                         // Refresh tasks to show the new subtask
                                                         app_guard.local_changes += 1;
-                                                        start_refresh(&mut app_guard, &app, &client_clone);
+                                                        start_refresh(&mut app_guard, &app, &client_clone, true);
                                                     }
                                                     Err(e) => {
                                                         app_guard.show_toast(format!("Created task but failed to make it a subtask: {}", e));
@@ -803,7 +803,7 @@ pub async fn run_ui(
                     continue;
                 }
                 if key.code == KeyCode::Char('r') {
-                    start_refresh(&mut app_guard, &app, &client_clone);
+                    start_refresh(&mut app_guard, &app, &client_clone, true);
                     continue;
                 }
 
