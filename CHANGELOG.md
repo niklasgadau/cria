@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Column widths**: Columns with `max_width` only grow as wide as their content, the remaining space goes to columns without `max_width` (usually the task title)
 
 ### 🐛 Fixed
+- Subtasks of subtasks are no longer missing from the task list. Every nesting level is shown, indented below its parent
 - Editing or adding a task keeps the project selection, and a failed reload no longer empties the list
 - Saved filters with more than one page of tasks load completely
 - Creating a subtask reloads the list instead of showing "Refreshing..." forever

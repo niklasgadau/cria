@@ -221,11 +221,11 @@ fn create_wrapped_cell_for_column<'a>(
                 }
             }
             // Add hierarchy indicators with proper indentation
-            let (indent_level, hierarchy_prefix) = app.get_task_hierarchy_info(task);
+            let (indent, hierarchy_prefix) = app.get_task_hierarchy_info(task);
             
             // Add indentation spaces
-            if indent_level > 0 {
-                spans.push(Span::raw(" ".repeat(indent_level))); // 1 space per level
+            if indent > 0 {
+                spans.push(Span::raw(" ".repeat(indent)));
             }
             
             // Add hierarchy prefix if present

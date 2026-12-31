@@ -24,6 +24,7 @@ pub struct App {
     pub running: bool,
     pub tasks: Vec<Task>,
     pub all_tasks: Vec<Task>, // Store all tasks for local filtering
+    pub task_depths: HashMap<i64, usize>, // Nesting level of the listed tasks, 0 = top level
     pub detailed_task_cache: HashMap<i64, Task>, // Cache for detailed task data with comments
     pub project_map: HashMap<i64, String>,
     pub project_colors: HashMap<i64, String>,
@@ -200,6 +201,7 @@ impl App {
             running: true, 
             tasks: Vec::new(),
             all_tasks: Vec::new(),
+            task_depths: HashMap::new(),
             detailed_task_cache: HashMap::new(),
             project_map: HashMap::new(),
             project_colors: HashMap::new(),
@@ -1439,95 +1441,51 @@ impl App {
         });
         let position: HashMap<i64, usize> = self.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
 
-        // First, identify all parent-child relationships
-        let mut parent_child_map: HashMap<i64, Vec<i64>> = HashMap::new();
-        let mut child_parent_map: HashMap<i64, i64> = HashMap::new();
-        
-        // Build the relationship maps
-        for task in &self.tasks {
-            if let Some(ref related_tasks) = task.related_tasks {
-                // If this task has subtasks (is a parent)
-                if let Some(subtasks) = related_tasks.get("subtask") {
-                    let mut subtask_ids: Vec<i64> = subtasks.iter().map(|t| t.id).collect();
-                    // Children follow the base order too (missing ones last)
-                    subtask_ids.sort_by_key(|id| position.get(id).copied().unwrap_or(usize::MAX));
-                    parent_child_map.insert(task.id, subtask_ids.clone());
-                    
-                    // Also populate the reverse mapping
-                    for subtask_id in subtask_ids {
-                        child_parent_map.insert(subtask_id, task.id);
-                    }
-                }
+        // Visible subtasks of each task, in base order
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); self.tasks.len()];
+        let mut has_visible_parent = vec![false; self.tasks.len()];
+        for (parent, task) in self.tasks.iter().enumerate() {
+            let subtasks = task.related_tasks.as_ref().and_then(|r| r.get("subtask"));
+            children[parent] = subtasks.into_iter().flatten()
+                .filter_map(|t| position.get(&t.id).copied())
+                .collect();
+            children[parent].sort_unstable();
+            for &child in &children[parent] {
+                has_visible_parent[child] = true;
             }
         }
-        
-        // Create a new sorted list
-        let mut sorted_tasks = Vec::new();
-        let mut processed_tasks = std::collections::HashSet::new();
-        
-        // First pass: Add all parent tasks and their children in order
-        for task in &self.tasks {
-            // Skip if already processed
-            if processed_tasks.contains(&task.id) {
-                continue;
-            }
-            
-            // Check if this is a parent task (has subtasks)
-            if parent_child_map.contains_key(&task.id) {
-                // Add the parent task
-                sorted_tasks.push(task.clone());
-                processed_tasks.insert(task.id);
-                
-                // Add all its subtasks immediately after
-                if let Some(subtask_ids) = parent_child_map.get(&task.id) {
-                    for subtask_id in subtask_ids {
-                        if let Some(subtask) = self.tasks.iter().find(|t| t.id == *subtask_id) {
-                            sorted_tasks.push(subtask.clone());
-                            processed_tasks.insert(*subtask_id);
-                        }
-                    }
+
+        // Walk every tree depth-first. The second round picks up tasks that are only
+        // reachable through a relation cycle, so that no task gets lost.
+        let roots = (0..self.tasks.len()).filter(|&i| !has_visible_parent[i]);
+        let mut order: Vec<usize> = Vec::with_capacity(self.tasks.len());
+        let mut visited = vec![false; self.tasks.len()];
+        self.task_depths.clear();
+        for root in roots.chain(0..self.tasks.len()) {
+            // A subtask whose open parent is not in the list is still marked as a subtask
+            let parents = self.tasks[root].related_tasks.as_ref().and_then(|r| r.get("parenttask"));
+            let root_depth = usize::from(parents.into_iter().flatten().any(|parent| !parent.done));
+            let mut stack = vec![(root, root_depth)];
+            while let Some((i, depth)) = stack.pop() {
+                if std::mem::replace(&mut visited[i], true) {
+                    continue;
                 }
-            }
-            // Check if this is an orphaned subtask (parent not in current view)
-            else if child_parent_map.contains_key(&task.id) {
-                // Only add if parent is not in the current task list
-                let parent_id = child_parent_map[&task.id];
-                if !self.tasks.iter().any(|t| t.id == parent_id) {
-                    sorted_tasks.push(task.clone());
-                    processed_tasks.insert(task.id);
-                }
-            }
-            // This is a standalone task (neither parent nor child)
-            else {
-                sorted_tasks.push(task.clone());
-                processed_tasks.insert(task.id);
+                order.push(i);
+                self.task_depths.insert(self.tasks[i].id, depth);
+                stack.extend(children[i].iter().rev().map(|&child| (child, depth + 1)));
             }
         }
-        
-        self.tasks = sorted_tasks;
+
+        self.tasks = order.into_iter().map(|i| self.tasks[i].clone()).collect();
     }
 
-    /// Get the hierarchical display info for a task (indentation level and prefix)
+    /// Get the hierarchical display info for a task (indentation in columns and prefix)
     pub fn get_task_hierarchy_info(&self, task: &crate::vikunja::models::Task) -> (usize, &'static str) {
-        if let Some(ref related_tasks) = task.related_tasks {
-            // Check if this task is a subtask of another (has parenttask relations)
-            if related_tasks.contains_key("parenttask") && !related_tasks["parenttask"].is_empty() {
-                // Check if any parent task is still active (not done)
-                let has_active_parent = related_tasks["parenttask"]
-                    .iter()
-                    .any(|parent_task| !parent_task.done);
-                
-                if has_active_parent {
-                    return (1, "└─ "); // Level 1 indentation with subtask indicator
-                }
-                // If all parent tasks are done, don't show subtask indicator
-            }
-            // Check if this task has subtasks (has subtask relations)
-            if related_tasks.contains_key("subtask") && !related_tasks["subtask"].is_empty() {
-                return (0, ""); // No indentation, no prefix for parent tasks
-            }
+        match self.task_depths.get(&task.id) {
+            // One column per level leaves the most room for the title
+            Some(&depth) if depth > 0 => (depth - 1, "└ "),
+            _ => (0, ""),
         }
-        (0, "") // No hierarchy indicator
     }
 
     /// Check if a task is a subtask of another task
